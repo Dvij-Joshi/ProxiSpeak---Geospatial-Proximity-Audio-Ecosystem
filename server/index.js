@@ -19,7 +19,7 @@ import cors from 'cors';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
-import { connectDB } from './db.js';
+import { connectDB, pingDatabase } from './db.js';
 import User from './models/User.js';
 import Account from './models/Account.js';
 import Room from './models/Room.js';
@@ -431,14 +431,44 @@ for (const r of DEFAULT_ROOMS) {
   memoryRooms.set(r.roomId, r);
 }
 
-// ── Health Diagnostics ───────────────────────────────────────────────────────
-const healthHandler = (_req, res) => {
+// ── Health Diagnostics & Throttled Atlas Heartbeat ────────────────────────────
+const HEALTH_DB_PING_TTL_MS = 5 * 60 * 1000; // Throttle live Atlas ping on /health to once per 5 mins
+let lastDbHeartbeatAt = 0;
+let lastDbPingResult = { ok: false, latencyMs: null };
+let activeHealthPing = null;
+
+async function refreshDatabaseHeartbeat(force = false) {
+  const now = Date.now();
+  if (!force && lastDbHeartbeatAt > 0 && (now - lastDbHeartbeatAt) < HEALTH_DB_PING_TTL_MS && isDbConnected()) {
+    return lastDbPingResult;
+  }
+  if (activeHealthPing) {
+    return activeHealthPing;
+  }
+  activeHealthPing = pingDatabase()
+    .then((result) => {
+      lastDbPingResult = result;
+      lastDbHeartbeatAt = Date.now();
+      return result;
+    })
+    .finally(() => {
+      activeHealthPing = null;
+    });
+  return activeHealthPing;
+}
+
+const healthHandler = async (req, res) => {
+  const forcePing = req.query?.db === 'ping';
+  const heartbeat = await refreshDatabaseHeartbeat(forcePing);
   const dbConnected = isDbConnected();
   res.json({
     status: 'ok',
     service: 'ProxiSpeak API Server',
     database: dbConnected ? 'connected (MongoDB)' : 'in-memory/file mode (MongoDB offline)',
     dbReadyState: mongoose.connection.readyState,
+    dbPingOk: heartbeat.ok,
+    dbLatencyMs: heartbeat.latencyMs,
+    lastDbHeartbeatAt: lastDbHeartbeatAt ? new Date(lastDbHeartbeatAt).toISOString() : null,
     registeredAccountsInMemory: memoryAccounts.size,
     activeRoomCount: rooms.size,
     uptimeSeconds: Math.floor(process.uptime()),
@@ -2568,17 +2598,28 @@ io.on('connection', (socket) => {
   });
 });
 
-// ── Keep-Alive Self-Ping (Prevents Render Free Tier from Sleeping) ───────────
-const PING_INTERVAL_MS = 2.5 * 60 * 1000; // 2.5 minutes
+// ── Keep-Alive & MongoDB Atlas Heartbeat (Prevents Render & Atlas Inactivity) ─
+const PING_INTERVAL_MS = 4 * 60 * 1000; // 4 minutes (under Render 15-min idle timeout)
+const DB_HEARTBEAT_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes active Atlas read/ping
 
 function startKeepAlive() {
+  // Always run periodic Atlas heartbeat to keep DB connection healthy and prevent M0 inactivity pause
+  setInterval(async () => {
+    const res = await refreshDatabaseHeartbeat(true);
+    if (res.ok) {
+      console.log(`[DB Heartbeat] Atlas ping OK (${res.latencyMs}ms, rooms=${res.roomCount})`);
+    } else {
+      console.warn(`[DB Heartbeat] Atlas ping warning: ${res.error}`);
+    }
+  }, DB_HEARTBEAT_INTERVAL_MS).unref();
+
   const selfUrl = process.env.RENDER_EXTERNAL_URL || process.env.SERVER_URL;
   if (!selfUrl) {
-    console.log('[Keep-Alive] No external URL set (RENDER_EXTERNAL_URL or SERVER_URL). Skipping self-ping in local environment.');
+    console.log('[Keep-Alive] No external URL set (RENDER_EXTERNAL_URL or SERVER_URL). Skipping HTTP self-ping in local environment.');
     return;
   }
 
-  console.log(`[Keep-Alive] Service active — self-ping scheduled every 2.5 mins to ${selfUrl}/health`);
+  console.log(`[Keep-Alive] Service active — HTTP ping every 4 mins to ${selfUrl}/health, DB heartbeat every 30 mins`);
 
   setInterval(async () => {
     try {
@@ -2588,7 +2629,7 @@ function startKeepAlive() {
     } catch (err) {
       console.warn('[Keep-Alive] Ping failed:', err.message);
     }
-  }, PING_INTERVAL_MS);
+  }, PING_INTERVAL_MS).unref();
 }
 
 // ── Boot ───────────────────────────────────────────────────────────────────────

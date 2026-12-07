@@ -1,0 +1,26 @@
+name: Keep-Alive Render & MongoDB Atlas
+
+on:
+  schedule:
+    # Runs every 10 minutes externally so Render stays warm and triggers a throttled Atlas DB ping
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping-services:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping Render backend health & MongoDB Atlas heartbeat
+        run: |
+          echo "Pinging ProxiSpeak Render production health endpoint..."
+          curl --fail --silent --show-error --retry 3 --retry-delay 5 --max-time 30 \
+            "https://proxispeak-server-sgwp.onrender.com/health?db=ping"
+          echo ""
+
+      - name: Verify Vercel frontend availability
+        run: |
+          echo "Checking ProxiSpeak Vercel frontend..."
+          curl --fail --silent --show-error --retry 2 --retry-delay 3 --max-time 20 \
+            -o /dev/null -w "HTTP %{http_code} in %{time_total}s\n" \
+            "https://proxi-speak-geospatial-proximity-au-kappa.vercel.app/"

@@ -396,7 +396,16 @@ ooftop), with custom templates created via the in-app Office Designer.
     * Generated brand geometric spatial soundwave favicon in SVG and binary ICO formats, linked in `index.html` with `image/svg+xml` and `alternate icon`, eliminating 404 console errors.
   * **Render Cold-Start Room Fetch Auto-Retry (`client/src/components/MeetingLobby.jsx`):**
     * Added automatic 3-second retry logic to `fetchRooms()` so network disruptions or connection resets during Render free-tier container cold starts recover automatically without requiring user page reload.
-* **Latest Milestone:** Technical SEO Overhaul, Static Pre-Rendering (SSG), Schema Markup & WebP Assets
+* **Latest Milestone:** Render & MongoDB Atlas Keep-Alive Hardening & External Heartbeat Workflow
+  * **MongoDB Atlas Active Heartbeat & Self-Healing (`server/db.js`):**
+    * Added connection listener deduplication and shared `activeConnectPromise` locking in [`connectDB`](file:///e:/portfolio-projects/ProxiSpeak/server/db.js) to prevent listener leaks and stampeding reconnects.
+    * Added [`pingDatabase`](file:///e:/portfolio-projects/ProxiSpeak/server/db.js) executing `db.admin().ping()` plus lightweight collection count checks so Atlas records real database activity and auto-reconnects after transient drops.
+  * **Backend Health Endpoint & Internal Schedulers (`server/index.js`):**
+    * Upgraded `/health` and `/api/health` with a 5-minute throttled live Atlas ping (`refreshDatabaseHeartbeat`) returning `dbPingOk`, `dbLatencyMs`, and `lastDbHeartbeatAt` (forced via `?db=ping`).
+    * Updated `startKeepAlive()` to combine 4-minute HTTP self-pings with a 30-minute Atlas heartbeat timer using `.unref()`.
+  * **External Scheduled Keep-Alive (`.github/workflows/keep-alive.yml`):**
+    * Added a GitHub Actions scheduled workflow (`*/10 * * * *` and manual `workflow_dispatch`) pinging `https://proxispeak-server-sgwp.onrender.com/health?db=ping` and verifying frontend availability.
+* **Prior Milestone:** Technical SEO Overhaul, Static Pre-Rendering (SSG), Schema Markup & WebP Assets
   * **Static Site Generation & Crawlability (`client/scripts/prerender.mjs`, `client/src/public/prerender.jsx`):**
     * Upgraded client build pipeline (`npm --prefix client run build`) to pre-render static HTML via `react-dom/server` (`renderToString`) for public SEO routes (`/`, `/spatial-audio`, `/templates`, `/about`, and `404.html`), eliminating empty `<div id="root"></div>` CSR responses for search crawlers.
     * Generated clean `dist/app.html` shell with `<meta name="robots" content="noindex, follow" />` for authenticated workspace routes (`/dashboard`, `/designer`, `/organizations`).
